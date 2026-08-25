@@ -88,6 +88,25 @@ bool NimBLEAdvertising::setConnectableMode(uint8_t mode) {
 } // setAdvertisementType
 
 /**
+ * @brief Enable or disable high duty cycle directed advertising.
+ *
+ * Only meaningful together with `setConnectableMode(BLE_GAP_CONN_MODE_DIR)`
+ * and a short (<=1.28s) duration passed to `start()`: the Bluetooth spec's
+ * high duty cycle directed advertising uses a fixed ~3.75ms/channel interval
+ * for fast reconnection to a known bonded peer, versus the normal
+ * application-configurable interval used otherwise. This is a separate flag
+ * at the GAP layer (`ble_gap_adv_params.high_duty_cycle`) - `start()`'s
+ * `dirAddr`/`duration` arguments alone do not select it.
+ * @param [in] enable true for high duty cycle, false for the normal
+ * (low duty cycle when directed) interval.
+ * @return True.
+ */
+bool NimBLEAdvertising::setHighDutyCycleDirected(bool enable) {
+    m_advParams.high_duty_cycle = enable;
+    return true;
+} // setHighDutyCycleDirected
+
+/**
  * @brief Set the discoverable mode to use.
  * @param [in] mode The discoverable mode:
  * * BLE_GAP_DISC_MODE_NON    (0) - non-discoverable
