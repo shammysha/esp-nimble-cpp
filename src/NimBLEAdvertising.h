@@ -55,6 +55,7 @@ class NimBLEAdvertising {
     void setAdvertisingCompleteCallback(advCompleteCB_t callback);
     bool stop();
     bool setConnectableMode(uint8_t mode);
+    bool setHighDutyCycleDirected(bool enable);
     bool setDiscoverableMode(uint8_t mode);
     bool reset();
     bool isAdvertising();
