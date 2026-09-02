@@ -982,8 +982,59 @@ bool NimBLEDevice::init(const std::string& deviceName) {
         }
 #   endif
 #  endif
-# endif
+
+#  if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0) && !defined(USING_NIMBLE_ARDUINO_HEADERS)
+        // Real bug, found by tracing actual ESP-IDF source (2026-09-02), not
+        // assumption: for ESP-IDF >= 5.0 the block above is skipped entirely
+        // and nimble_port_init() (components/bt/host/nimble/nimble/porting/
+        // nimble/src/nimble_port.c) does the controller bring-up instead -
+        // but it unconditionally calls esp_bt_controller_enable(ESP_BT_MODE_BLE),
+        // regardless of what mode the controller was actually compiled/
+        // inited for. esp_bt_controller_enable() (components/bt/controller/
+        // esp32/bt.c) hard-requires an *exact* match against the mode set at
+        // esp_bt_controller_init() time ("As the history reason, mode should
+        // be equal to the mode which set in esp_bt_controller_init()") -
+        // under a CONFIG_BTDM_CTRL_MODE_BTDM (dual-mode, Classic BT + BLE)
+        // controller build this always fails with ESP_ERR_INVALID_ARG. Worse,
+        // nimble_port_init()'s return value was never checked below (just a
+        // bare call), so on this failure the host task got spawned over
+        // never-actually-initialized state anyway, producing a hard
+        // LoadProhibited crash instead of a clean, reportable failure -
+        // confirmed on real hardware. Doing the same bring-up here instead
+        // of calling that helper as a black box: BT_CONTROLLER_INIT_CONFIG_
+        // DEFAULT()'s own .mode field (Kconfig-derived, matches whatever the
+        // controller was actually built for) is used for enable() instead of
+        // a hardcoded ESP_BT_MODE_BLE, and every step's return value is
+        // actually checked.
+#   if CONFIG_BT_CONTROLLER_ENABLED
+        esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+        err = esp_bt_controller_init(&bt_cfg);
+        if (err != ESP_OK) {
+            NIMBLE_LOGE(LOG_TAG, "esp_bt_controller_init() failed; err=%d", err);
+            return false;
+        }
+
+        err = esp_bt_controller_enable(bt_cfg.mode);
+        if (err != ESP_OK) {
+            NIMBLE_LOGE(LOG_TAG, "esp_bt_controller_enable() failed; err=%d", err);
+            esp_bt_controller_deinit();
+            return false;
+        }
+#   endif
+
+        err = esp_nimble_init();
+        if (err != ESP_OK) {
+            NIMBLE_LOGE(LOG_TAG, "esp_nimble_init() failed; err=%d", err);
+#   if CONFIG_BT_CONTROLLER_ENABLED
+            esp_bt_controller_disable();
+            esp_bt_controller_deinit();
+#   endif
+            return false;
+        }
+#  else
         nimble_port_init();
+#  endif
+# endif
 
         // Setup callbacks for host events
         ble_hs_cfg.reset_cb        = NimBLEDevice::onReset;
