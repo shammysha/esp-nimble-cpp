@@ -925,10 +925,18 @@ void NimBLEDevice::deinit(bool clearAll) {
     if (ret == 0) {
         nimble_port_deinit();
 #ifdef ESP_PLATFORM
+        // esp_nimble_hci_and_controller_deinit() only exists pre-IDF-5.0 - matches
+        // how upstream later gated this same call (esp-nimble-cpp 2.x's own
+        // NimBLEDevice::deinit()). Not called at all on IDF>=5.0: nimble_port_deinit()
+        // above is sufficient, and controller teardown is the caller's own concern,
+        // symmetric with how our init() (see 7319ea1) now does controller bring-up
+        // itself on IDF>=5.0 instead of delegating it to this same removed API.
+#  if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 0, 0)
         ret = esp_nimble_hci_and_controller_deinit();
         if (ret != ESP_OK) {
             NIMBLE_LOGE(LOG_TAG, "esp_nimble_hci_and_controller_deinit() failed with error: %d", ret);
         }
+#  endif
 #endif
         initialized = false;
         m_synced = false;
