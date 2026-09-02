@@ -880,7 +880,21 @@ void NimBLEDevice::init(const std::string &deviceName) {
         ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_BLE));
         ESP_ERROR_CHECK(esp_nimble_hci_init());
 #endif
+#if defined(ESP_PLATFORM) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+        // nimble_port_init() on IDF>=5.0 does its own esp_bt_controller_init()/
+        // enable() internally - calling it after the explicit, checked sequence
+        // just above double-inits the controller. Confirmed on real hardware:
+        // boot-to-boot non-deterministic "BLE_INIT: controller init failed" ->
+        // LoadProhibited crash in nimble_port_run(), since the controller was
+        // already enabled and the second, internal-to-nimble_port_init()
+        // attempt can fail (seen specifically after a software-triggered
+        // restart, not a fresh power-on). esp_nimble_init() is the
+        // host-stack-only counterpart - matches how our current-generation
+        // fork's NimBLEDevice::init() (7319ea1) already does this.
+        esp_nimble_init();
+#else
         nimble_port_init();
+#endif
 
         // Setup callbacks for host events
         ble_hs_cfg.reset_cb = NimBLEDevice::onReset;
