@@ -24,13 +24,15 @@
 
 #include <string>
 #include <vector>
+// time_t is used below regardless of CONFIG_NIMBLE_CPP_ATT_VALUE_TIMESTAMP_ENABLED
+// (the disabled branch still declares getTimeStamp()/setTimeStamp() returning/taking
+// time_t, just as no-ops) - gating this include on that config was a latent bug that
+// only stayed hidden because the old Arduino core always pulled in time.h transitively
+// beforehand. Matches how upstream includes <ctime> unconditionally as of 2.x.
+#include <time.h>
 
 #ifndef CONFIG_NIMBLE_CPP_ATT_VALUE_TIMESTAMP_ENABLED
 #    define CONFIG_NIMBLE_CPP_ATT_VALUE_TIMESTAMP_ENABLED 0
-#endif
-
-#if CONFIG_NIMBLE_CPP_ATT_VALUE_TIMESTAMP_ENABLED
-#    include <time.h>
 #endif
 
 #if !defined(CONFIG_NIMBLE_CPP_ATT_VALUE_INIT_LENGTH)
