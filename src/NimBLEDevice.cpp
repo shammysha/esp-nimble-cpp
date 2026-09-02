@@ -1014,7 +1014,7 @@ bool NimBLEDevice::init(const std::string& deviceName) {
             return false;
         }
 
-        err = esp_bt_controller_enable(bt_cfg.mode);
+        err = esp_bt_controller_enable((esp_bt_mode_t) bt_cfg.mode);
         if (err != ESP_OK) {
             NIMBLE_LOGE(LOG_TAG, "esp_bt_controller_enable() failed; err=%d", err);
             esp_bt_controller_deinit();
