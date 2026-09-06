@@ -1014,7 +1014,21 @@ bool NimBLEDevice::init(const std::string& deviceName) {
             return false;
         }
 
+        // Real bug report (issue #17, ESP32-C3, 2026-09-06): bt_cfg.mode only
+        // exists on esp_bt_controller_config_t for CONFIG_IDF_TARGET_ESP32 -
+        // BLE-only targets (C3/S3/C6/H2/...) use a differently-shaped struct
+        // without that field at all, so reading it unconditionally here
+        // failed to even compile there. The .mode-matching rationale above
+        // is itself classic-ESP32-specific (only that target can be built
+        // for CONFIG_BTDM_CTRL_MODE_BTDM dual-mode in the first place) - a
+        // BLE-only target has no such ambiguity, so it can always safely
+        // enable ESP_BT_MODE_BLE directly, same as the older
+        // ESP_IDF_VERSION < 5.0 path below already does unconditionally.
+#   if defined(CONFIG_IDF_TARGET_ESP32)
         err = esp_bt_controller_enable((esp_bt_mode_t) bt_cfg.mode);
+#   else
+        err = esp_bt_controller_enable(ESP_BT_MODE_BLE);
+#   endif
         if (err != ESP_OK) {
             NIMBLE_LOGE(LOG_TAG, "esp_bt_controller_enable() failed; err=%d", err);
             esp_bt_controller_deinit();
