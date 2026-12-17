@@ -53,11 +53,12 @@ struct gattRegisterCallbackArgs {
 NimBLEServer::NimBLEServer()
     : m_gattsStarted{false},
       m_svcChanged{false},
-      m_deleteCallbacks{false},
-# if !MYNEWT_VAL(BLE_EXT_ADV)
+      m_registerAppServicesFirst{false},
+      m_svcChangedSent{false},
+# if !MYNEWT_VAL(BLE_EXT_ADV) && MYNEWT_VAL(BLE_ROLE_BROADCASTER)
       m_advertiseOnDisconnect{false},
 # endif
-      m_pServerCallbacks{&defaultCallbacks},
+      m_pCallbacks{&defaultCallbacks},
       m_svcVec{} {
     m_connectedPeers.fill(BLE_HS_CONN_HANDLE_NONE);
 } // NimBLEServer
@@ -68,10 +69,6 @@ NimBLEServer::NimBLEServer()
 NimBLEServer::~NimBLEServer() {
     for (const auto& svc : m_svcVec) {
         delete svc;
-    }
-
-    if (m_deleteCallbacks) {
-        delete m_pServerCallbacks;
     }
 
 # if MYNEWT_VAL(BLE_ROLE_CENTRAL)
@@ -197,6 +194,7 @@ void NimBLEServer::setServiceChanged() {
  * @details This should be called when services are added, removed or modified after the server has been started.
  */
 void NimBLEServer::sendServiceChangedIndication() const {
+    m_svcChangedSent = true;
     ble_svc_gatt_changed(0x0001, 0xffff);
 }
 
@@ -214,7 +212,7 @@ void NimBLEServer::gattRegisterCallback(ble_gatt_register_ctxt* ctxt, void* arg)
         NimBLEUUID uuid(ctxt->svc.svc_def->uuid);
         args->pSvc = nullptr;
         for (auto pSvc : NimBLEDevice::getServer()->m_svcVec) {
-            if (!pSvc->getRemoved() && pSvc->m_handle == 0 && pSvc->getUUID() == uuid) {
+            if (pSvc->getRemoved() != NIMBLE_ATT_REMOVE_DELETE && pSvc->m_handle == 0 && pSvc->getUUID() == uuid) {
                 pSvc->m_handle = ctxt->svc.handle;
                 NIMBLE_LOGD(LOG_TAG, "Service registered: %s, handle=%d", uuid.toString().c_str(), ctxt->svc.handle);
                 // Set the arg to the service so we know that the following
@@ -300,6 +298,13 @@ bool NimBLEServer::start() {
         return false;
     }
 
+    // resetGATT() registered the hidden services too; hide them again now that they have handles.
+    for (const auto& svc : m_svcVec) {
+        if (svc->getRemoved() == NIMBLE_ATT_REMOVE_HIDE) {
+            ble_gatts_svc_set_visibility(svc->getHandle(), 0);
+        }
+    }
+
 # if MYNEWT_VAL(NIMBLE_CPP_LOG_LEVEL) >= 4
     ble_gatts_show_local();
 
@@ -316,6 +321,33 @@ bool NimBLEServer::start() {
         }
     }
 # endif
+
+    // Populate Aggregate Format (0x2905) descriptors with the handle of each active 0x2904 descriptor.
+    for (const auto& svc : m_svcVec) {
+        if (svc->getHandle() == 0) { // Skip services that have no handle (not registered)
+            continue;
+        }
+
+        for (const auto& chr : svc->getCharacteristics()) {
+            if (chr->getHandle() == 0) { // Skip characteristics that have no handle (not registered)
+                continue;
+            }
+
+            auto dsc2905 = chr->getDescriptorByUUID(NimBLEUUID(static_cast<uint16_t>(0x2905)));
+            if (dsc2905 == nullptr) {
+                continue;
+            }
+
+            static const NimBLEUUID uuid2904(static_cast<uint16_t>(0x2904));
+            dsc2905->m_value = NimBLEAttValue();
+            for (const auto& dsc : chr->m_vDescriptors) {
+                auto handle = dsc->getHandle();
+                if (handle != 0 && dsc->getUUID() == uuid2904) {
+                    dsc2905->m_value.append(reinterpret_cast<const uint8_t*>(&handle), sizeof(handle));
+                }
+            }
+        }
+    }
 
     // If the services have changed indicate it now
     if (m_svcChanged) {
@@ -362,9 +394,27 @@ bool NimBLEServer::disconnect(const NimBLEConnInfo& connInfo, uint8_t reason) co
  * @param [in] enable true == advertise, false == don't advertise.
  */
 void NimBLEServer::advertiseOnDisconnect(bool enable) {
+# if MYNEWT_VAL(BLE_ROLE_BROADCASTER)
     m_advertiseOnDisconnect = enable;
+# else
+    (void)enable;
+# endif
 } // advertiseOnDisconnect
 # endif
+
+/**
+ * @brief Register the application's services before the standard GAP/GATT services.
+ * @param [in] enable true == register the application services first (they take the
+ * low attribute handles, starting at 0x0001, and GAP/GATT are placed after them);
+ * false (default) == the standard behavior, GAP/GATT register first and take the low
+ * handles.
+ * @details Must be called before the services are started (i.e. before
+ * NimBLEServer::start()). Useful when a peripheral must expose a fixed attribute-table
+ * layout that another device relies on by hardcoded handle rather than discovery.
+ */
+void NimBLEServer::registerAppServicesFirst(bool enable) {
+    m_registerAppServicesFirst = enable;
+} // registerAppServicesFirst
 
 /**
  * @brief Return the number of connected clients.
@@ -483,7 +533,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                     }
                 }
 
-                pServer->m_pServerCallbacks->onConnect(pServer, peerInfo);
+                pServer->m_pCallbacks->onConnect(pServer, peerInfo);
             }
 
             break;
@@ -519,7 +569,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
 # endif
 
             peerInfo.m_desc = event->disconnect.conn;
-            pServer->m_pServerCallbacks->onDisconnect(pServer, peerInfo, event->disconnect.reason);
+            pServer->m_pCallbacks->onDisconnect(pServer, peerInfo, event->disconnect.reason);
 # if !MYNEWT_VAL(BLE_EXT_ADV) && MYNEWT_VAL(BLE_ROLE_BROADCASTER)
             if (pServer->m_advertiseOnDisconnect) {
                 pServer->startAdvertising();
@@ -537,6 +587,28 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
             uint8_t subVal = event->subscribe.cur_notify + (event->subscribe.cur_indicate << 1);
             NIMBLE_LOGI(LOG_TAG, "subscribe event; attr_handle=%d, subscribed: %d", event->subscribe.attr_handle, subVal);
 
+            static const ble_uuid16_t gattSvcUuid      = BLE_UUID16_INIT(BLE_GATT_SVC_UUID16);
+            static const ble_uuid16_t svcChangedUuid   = BLE_UUID16_INIT(BLE_SVC_GATT_CHR_SERVICE_CHANGED_UUID16);
+            uint16_t                  svcChangedHandle = 0;
+            if (ble_gatts_find_chr(&gattSvcUuid.u, &svcChangedUuid.u, nullptr, &svcChangedHandle) == 0 &&
+                svcChangedHandle == event->subscribe.attr_handle) {
+                // GATT database changes can leave clients with stale attribute caches.
+                // NimBLE sends Service Changed indications to connected clients but preserves
+                // pending indications across disconnections only for bonded clients.
+                //
+                // Because unbonded clients cannot be recognized across connections, once any
+                // Service Changed has been sent the server indicates it to every client that
+                // enables it. A server may indicate only after the client enables it in the CCCD,
+                // so this is the earliest opportunity, and it stops a caching client
+                // (CoreBluetooth) from serving a stale table. A subscription restored for a bonded
+                // client is skipped: the host sends that client's pending indication itself.
+                if (pServer->m_svcChangedSent && event->subscribe.cur_indicate &&
+                    event->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_WRITE) {
+                    ble_gatts_indicate(event->subscribe.conn_handle, svcChangedHandle);
+                }
+                break;
+            }
+
             auto pChar = pServer->getCharacteristicByHandle(event->subscribe.attr_handle);
             if (!pChar) {
                 NIMBLE_LOGE(LOG_TAG, "subscribe event; attr_handle=%d, not found", event->subscribe.attr_handle);
@@ -550,7 +622,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
         case BLE_GAP_EVENT_MTU: {
             NIMBLE_LOGI(LOG_TAG, "mtu update event; conn_handle=%d mtu=%d", event->mtu.conn_handle, event->mtu.value);
             if (ble_gap_conn_find(event->mtu.conn_handle, &peerInfo.m_desc) == 0) {
-                pServer->m_pServerCallbacks->onMTUChange(event->mtu.value, peerInfo);
+                pServer->m_pCallbacks->onMTUChange(event->mtu.value, peerInfo);
             }
 
             break;
@@ -573,7 +645,6 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                 }
             }
 
-            pChar->m_pCallbacks->onStatus(pChar, event->notify_tx.status);
             pChar->m_pCallbacks->onStatus(pChar, peerInfo, event->notify_tx.status);
             break;
         } // BLE_GAP_EVENT_NOTIFY_TX
@@ -598,7 +669,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
 
         case BLE_GAP_EVENT_CONN_UPDATE: {
             if (ble_gap_conn_find(event->connect.conn_handle, &peerInfo.m_desc) == 0) {
-                pServer->m_pServerCallbacks->onConnParamsUpdate(peerInfo);
+                pServer->m_pCallbacks->onConnParamsUpdate(peerInfo);
             }
 
             break;
@@ -630,7 +701,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                 return BLE_ATT_ERR_INVALID_HANDLE;
             }
 
-            pServer->m_pServerCallbacks->onAuthenticationComplete(peerInfo);
+            pServer->m_pCallbacks->onAuthenticationComplete(peerInfo);
 # if MYNEWT_VAL(BLE_ROLE_CENTRAL)
             if (pServer->m_pClient && pServer->m_pClient->m_connHandle == event->enc_change.conn_handle) {
                 NimBLEClient::handleGapEvent(event, pServer->m_pClient);
@@ -652,7 +723,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                 return BLE_ATT_ERR_INVALID_HANDLE;
             }
 
-            pServer->m_pServerCallbacks->onIdentity(peerInfo);
+            pServer->m_pCallbacks->onIdentity(peerInfo);
             break;
         } // BLE_GAP_EVENT_IDENTITY_RESOLVED
 
@@ -662,7 +733,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                 return BLE_ATT_ERR_INVALID_HANDLE;
             }
 
-            pServer->m_pServerCallbacks->onPhyUpdate(peerInfo, event->phy_updated.tx_phy, event->phy_updated.rx_phy);
+            pServer->m_pCallbacks->onPhyUpdate(peerInfo, event->phy_updated.tx_phy, event->phy_updated.rx_phy);
             return 0;
         } // BLE_GAP_EVENT_PHY_UPDATE_COMPLETE
 
@@ -676,7 +747,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                 // if the (static)passkey is the default, check the callback for custom value
                 // both values default to the same.
                 if (pkey.passkey == 123456) {
-                    pkey.passkey = pServer->m_pServerCallbacks->onPassKeyDisplay();
+                    pkey.passkey = pServer->m_pCallbacks->onPassKeyDisplay();
                 }
                 rc = ble_sm_inject_io(event->passkey.conn_handle, &pkey);
                 NIMBLE_LOGD(LOG_TAG, "BLE_SM_IOACT_DISP; ble_sm_inject_io result: %d", rc);
@@ -689,7 +760,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                     return BLE_ATT_ERR_INVALID_HANDLE;
                 }
 
-                pServer->m_pServerCallbacks->onConfirmPassKey(peerInfo, event->passkey.params.numcmp);
+                pServer->m_pCallbacks->onConfirmPassKey(peerInfo, event->passkey.params.numcmp);
             } else if (event->passkey.params.action == BLE_SM_IOACT_OOB) {
                 // TODO: Handle out of band pairing
                 // static uint8_t tem_oob[16] = {0};
@@ -707,7 +778,7 @@ int NimBLEServer::handleGapEvent(ble_gap_event* event, void* arg) {
                     return BLE_ATT_ERR_INVALID_HANDLE;
                 }
 
-                pServer->m_pServerCallbacks->onPassKeyEntry(peerInfo);
+                pServer->m_pCallbacks->onPassKeyEntry(peerInfo);
             } else if (event->passkey.params.action == BLE_SM_IOACT_NONE) {
                 NIMBLE_LOGD(LOG_TAG, "No passkey action required");
             }
@@ -742,12 +813,15 @@ int NimBLEServer::handleGattEvent(uint16_t connHandle, uint16_t attrHandle, ble_
             // Don't call readEvent if the buffer len is 0 (this is a follow up to a previous read),
             // or if this is an internal read (handle is NONE)
             if (ctxt->om->om_len > 0 && connHandle != BLE_HS_CONN_HANDLE_NONE) {
-                pAtt->readEvent(peerInfo);
+                uint8_t status = pAtt->readEvent(peerInfo);
+                if (status != NimBLEGattStatus::Success) {
+                    return static_cast<int>(status);
+                }
             }
 
-            ble_npl_hw_enter_critical();
+            NimBLEAttValue::Lock lock;
+
             int rc = os_mbuf_append(ctxt->om, val.data(), val.size());
-            ble_npl_hw_exit_critical(0);
             return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         }
 
@@ -759,22 +833,27 @@ int NimBLEServer::handleGattEvent(uint16_t connHandle, uint16_t attrHandle, ble_
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
 
-            uint8_t buf[maxLen];
-            memcpy(buf, ctxt->om->om_data, len);
+            NimBLEAttValue buf(ctxt->om->om_data, len, maxLen);
+            if (buf.data() == nullptr || buf.size() != len) {
+                return BLE_ATT_ERR_INSUFFICIENT_RES;
+            }
 
-            os_mbuf* next;
-            next = SLIST_NEXT(ctxt->om, om_next);
+            buf.setTimeStamp();
+
+            os_mbuf* next = SLIST_NEXT(ctxt->om, om_next);
             while (next != NULL) {
                 if ((len + next->om_len) > maxLen) {
                     return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
                 }
-                memcpy(&buf[len], next->om_data, next->om_len);
-                len  += next->om_len;
-                next  = SLIST_NEXT(next, om_next);
+                buf.append(next->om_data, next->om_len);
+                len += next->om_len;
+                if (buf.size() != len) {
+                    return BLE_ATT_ERR_INSUFFICIENT_RES;
+                }
+                next = SLIST_NEXT(next, om_next);
             }
 
-            pAtt->writeEvent(buf, len, peerInfo);
-            return 0;
+            return static_cast<int>(pAtt->writeEvent(buf, peerInfo));
         }
 
         default:
@@ -785,24 +864,20 @@ int NimBLEServer::handleGattEvent(uint16_t connHandle, uint16_t attrHandle, ble_
 } // handleGattEvent
 
 /**
- * @brief Set the server callbacks.
- *
- * As a BLE server operates, it will generate server level events such as a new client connecting or a previous
- * client disconnecting.  This function can be called to register a callback handler that will be invoked when these
- * events are detected.
- *
- * @param [in] pCallbacks The callbacks to be invoked.
- * @param [in] deleteCallbacks if true callback class will be deleted when server is destructed.
+ * @brief Set the callbacks for server events.
+ * @param [in] callbacks Callback handler instance.
+ * @details The callback handler must outlive this server or until resetCallbacks() is called.
  */
-void NimBLEServer::setCallbacks(NimBLEServerCallbacks* pCallbacks, bool deleteCallbacks) {
-    if (pCallbacks != nullptr) {
-        m_pServerCallbacks = pCallbacks;
-        m_deleteCallbacks  = deleteCallbacks;
-    } else {
-        m_pServerCallbacks = &defaultCallbacks;
-        m_deleteCallbacks  = false;
-    }
+void NimBLEServer::setCallbacks(NimBLEServerCallbacks& callbacks) {
+    m_pCallbacks = &callbacks;
 } // setCallbacks
+
+/**
+ * @brief Restore default callback handlers.
+ */
+void NimBLEServer::resetCallbacks() {
+    m_pCallbacks = &defaultCallbacks;
+} // resetCallbacks
 
 /**
  * @brief Remove a service from the server.
@@ -813,8 +888,9 @@ void NimBLEServer::setCallbacks(NimBLEServerCallbacks* pCallbacks, bool deleteCa
  * available and can be re-added in the future. If desired a removed but not deleted service can
  * be deleted later by calling this method with deleteSvc set to true.
  *
- * @note The service will not be removed from the database until all open connections are closed
- * as it requires resetting the GATT server. In the interim the service will have it's visibility disabled.
+ * @note A service removed but not deleted stays registered with its visibility disabled, through any
+ * GATT reset, so addService() can show it again while clients are connected. A deleted service
+ * leaves the database at the next reset, which waits until all open connections are closed.
  *
  * @note Advertising will need to be restarted by the user after calling this as we must stop
  * advertising in order to remove the service.
@@ -828,13 +904,10 @@ void NimBLEServer::removeService(NimBLEService* service, bool deleteSvc) {
     // Otherwise, ignore the call and return.
     if (service->getRemoved() > 0) {
         if (deleteSvc) {
-            for (auto it = m_svcVec.begin(); it != m_svcVec.end(); ++it) {
-                if ((*it) == service) {
-                    delete *it;
-                    m_svcVec.erase(it);
-                    break;
-                }
-            }
+            // A hidden service is still registered and the stack keeps a pointer to its definition,
+            // so resetGATT() frees it once the reset has dropped it from the database.
+            service->setRemoved(NIMBLE_ATT_REMOVE_DELETE);
+            setServiceChanged();
         }
 
         return;
@@ -846,7 +919,10 @@ void NimBLEServer::removeService(NimBLEService* service, bool deleteSvc) {
     }
 
     service->setRemoved(deleteSvc ? NIMBLE_ATT_REMOVE_DELETE : NIMBLE_ATT_REMOVE_HIDE);
-    setServiceChanged();
+    if (deleteSvc) {
+        setServiceChanged();
+    }
+    sendServiceChangedIndication();
 # if !MYNEWT_VAL(BLE_EXT_ADV) && MYNEWT_VAL(BLE_ROLE_BROADCASTER)
     NimBLEDevice::getAdvertising()->removeServiceUUID(service->getUUID());
 # endif
@@ -872,6 +948,15 @@ void NimBLEServer::addService(NimBLEService* service) {
         return;
     }
 
+    // Hidden but still registered: shown in place, no reset needed. A pending reset may still change
+    // the database under it, so the service waits for that reset instead.
+    if (service->getRemoved() == NIMBLE_ATT_REMOVE_HIDE && service->getHandle() != 0 && !m_svcChanged &&
+        ble_gatts_svc_set_visibility(service->getHandle(), 1) == 0) {
+        service->setRemoved(0);
+        sendServiceChangedIndication();
+        return;
+    }
+
     service->setRemoved(0);
     setServiceChanged();
 } // addService
@@ -879,8 +964,8 @@ void NimBLEServer::addService(NimBLEService* service) {
 /**
  * @brief Resets the GATT server, used when services are added/removed after initialization.
  * @return True if successful.
- * @details This will reset the GATT server and re-register all services, characteristics, and
- * descriptors that have not been removed. Services, characteristics, and descriptors that have been
+ * @details This will reset the GATT server and re-register every service that has not been deleted,
+ * hidden ones included; start() hides those again. Characteristics and descriptors that have been
  * removed but not deleted will be skipped and have their handles cleared, and those that have been
  * deleted will be removed from the server's service vector.
  */
@@ -888,23 +973,37 @@ bool NimBLEServer::resetGATT() {
 # if MYNEWT_VAL(BLE_ROLE_BROADCASTER)
     NimBLEDevice::stopAdvertising();
 # endif
-
     // esp-idf nimble clears the device name and
     // appearance during ble_gatts_reset()
 #ifndef CONFIG_USING_NIMBLE_COMPONENT
     std::string name(ble_svc_gap_device_name());
     uint16_t appearance = ble_svc_gap_device_appearance();
 #endif
+    // A refused reset leaves every attribute registered, so nothing may be freed below; the next
+    // start() retries, since services stay marked changed.
+    int rc = ble_gatts_reset();
+    if (rc != 0) {
+        NIMBLE_LOGE(LOG_TAG, "ble_gatts_reset; rc=%d, %s", rc, NimBLEUtils::returnCodeToString(rc));
+        return false;
+    }
 
-    ble_gatts_reset();
-    ble_svc_gap_init();
-
+    // Register the standard GAP (0x1800) and GATT (0x1801) services, restoring the
+    // device name/appearance that ble_gatts_reset() clears. By default this happens
+    // first, so GAP/GATT take the low attribute handles (0x0001+). When
+    // registerAppServicesFirst() is enabled, it is deferred until after the application
+    // services below, so those take the low handles instead.
+    auto initGapGattServices = [&]() {
+        ble_svc_gap_init();
 #ifndef CONFIG_USING_NIMBLE_COMPONENT
-    ble_svc_gap_device_name_set(name.c_str());
-    ble_svc_gap_device_appearance_set(appearance);
+        ble_svc_gap_device_name_set(name.c_str());
+        ble_svc_gap_device_appearance_set(appearance);
 #endif
+        ble_svc_gatt_init();
+    };
 
-    ble_svc_gatt_init();
+    if (!m_registerAppServicesFirst) {
+        initGapGattServices();
+    }
 
     for (auto svcIt = m_svcVec.begin(); svcIt != m_svcVec.end();) {
         auto* pSvc = *svcIt;
@@ -938,15 +1037,25 @@ bool NimBLEServer::resetGATT() {
             ++chrIt;
         }
 
-        if (pSvc->getRemoved() == 0) {
-            if (!pSvc->start_internal()) {
-                NIMBLE_LOGE(LOG_TAG, "Failed to start service: %s", pSvc->getUUID().toString().c_str());
-                return false;
+        // A hidden service stays registered, so addService() can show it again while a client is
+        // connected — a reset, which needs none connected, is the only way to register one.
+        if (!pSvc->start_internal()) {
+            NIMBLE_LOGE(LOG_TAG, "Failed to start service: %s", pSvc->getUUID().toString().c_str());
+            // When deferring GAP/GATT (registerAppServicesFirst), still register
+            // them on the failure path so the mandatory GAP/GATT services (and
+            // the restored name/appearance) are never left out of the database.
+            if (m_registerAppServicesFirst) {
+                initGapGattServices();
             }
+            return false;
         }
 
         pSvc->m_handle = 0;
         ++svcIt;
+    }
+
+    if (m_registerAppServicesFirst) {
+        initGapGattServices();
     }
 
     return true;

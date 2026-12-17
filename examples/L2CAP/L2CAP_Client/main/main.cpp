@@ -27,43 +27,38 @@ const size_t HEAP_LEAK_THRESHOLD = 10;  // Warn after 10 consecutive decreases
 class L2CAPChannelCallbacks: public BLEL2CAPChannelCallbacks {
 
 public:
-    void onConnect(NimBLEL2CAPChannel* channel) {
-        printf("L2CAP connection established\n");
+    void onConnect(NimBLEL2CAPChannel* channel, uint16_t negotiatedMTU) override {
+        printf("L2CAP connection established (MTU %u)\n", negotiatedMTU);
     }
 
-    void onMTUChange(NimBLEL2CAPChannel* channel, uint16_t mtu) {
-        printf("L2CAP MTU changed to %d\n", mtu);
+    void onRead(NimBLEL2CAPChannel* channel, std::vector<uint8_t>& data) override {
+        printf("L2CAP read %zu bytes\n", data.size());
     }
-
-    void onRead(NimBLEL2CAPChannel* channel, std::vector<uint8_t>& data) {
-        printf("L2CAP read %d bytes\n", data.size());
-    }
-    void onDisconnect(NimBLEL2CAPChannel* channel) {
+    void onDisconnect(NimBLEL2CAPChannel* channel) override {
         printf("L2CAP disconnected\n");
     }
 };
 
 class MyClientCallbacks: public BLEClientCallbacks {
 
-    void onConnect(BLEClient* pClient) {
+    void onConnect(BLEClient* pClient) override {
         printf("GAP connected\n");
         pClient->setDataLen(251);
-
         theChannel = BLEL2CAPChannel::connect(pClient, L2CAP_PSM, L2CAP_MTU, new L2CAPChannelCallbacks());
     }
 
-    void onDisconnect(BLEClient* pClient, int reason) {
+    void onDisconnect(BLEClient* pClient, int reason) override {
         printf("GAP disconnected (reason: %d)\n", reason);
         theDevice = NULL;
         theChannel = NULL;
         vTaskDelay(1000 / portTICK_PERIOD_MS);
         BLEDevice::getScan()->start(5 * 1000, true);
     }
-};
+} myClientCallbacks;
 
 class MyAdvertisedDeviceCallbacks: public BLEAdvertisedDeviceCallbacks {
 
-    void onResult(const BLEAdvertisedDevice* advertisedDevice) {
+    void onResult(const BLEAdvertisedDevice* advertisedDevice) override {
         if (theDevice) { return; }
         printf("BLE Advertised Device found: %s\n", advertisedDevice->toString().c_str());
 
@@ -74,7 +69,7 @@ class MyAdvertisedDeviceCallbacks: public BLEAdvertisedDeviceCallbacks {
             theDevice = advertisedDevice;
         }
     }
-};
+} myAdvertisedDeviceCallbacks;
 
 void statusTask(void *pvParameters) {
     while (true) {
@@ -141,9 +136,7 @@ void connectTask(void *pvParameters) {
         if (!theClient) {
             theClient = BLEDevice::createClient();
             theClient->setConnectionParams(6, 6, 0, 42);
-
-            auto callbacks = new MyClientCallbacks();
-            theClient->setClientCallbacks(callbacks);
+            theClient->setCallbacks(myClientCallbacks);
 
             auto success = theClient->connect(theDevice);
             if (!success) {
@@ -239,8 +232,7 @@ void app_main(void) {
     BLEDevice::setMTU(BLE_ATT_MTU_MAX);
 
     auto scan = BLEDevice::getScan();
-    auto callbacks = new MyAdvertisedDeviceCallbacks();
-    scan->setScanCallbacks(callbacks);
+    scan->setCallbacks(myAdvertisedDeviceCallbacks);
     scan->setInterval(1349);
     scan->setWindow(449);
     scan->setActiveScan(true);

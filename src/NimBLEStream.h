@@ -160,7 +160,7 @@ class NimBLEStreamServer : public NimBLEStream {
     void     end() override;
     size_t   write(const uint8_t* data, size_t len) override;
     uint16_t getPeerHandle() const { return m_charCallbacks.m_peerHandle; }
-    void     setCallbacks(NimBLECharacteristicCallbacks* pCallbacks) { m_charCallbacks.m_userCallbacks = pCallbacks; }
+    void     setCallbacks(NimBLECharacteristicCallbacks& callbacks) { m_charCallbacks.m_userCallbacks = &callbacks; }
     bool     ready() const override;
     virtual void flush() override;
 
@@ -172,15 +172,9 @@ class NimBLEStreamServer : public NimBLEStream {
     struct ChrCallbacks : public NimBLECharacteristicCallbacks {
         ChrCallbacks(NimBLEStreamServer* parent)
             : m_parent(parent), m_userCallbacks(nullptr), m_peerHandle(BLE_HS_CONN_HANDLE_NONE) {}
-        void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override;
+        uint8_t onWrite(NimBLECharacteristic* pCharacteristic, NimBLEAttValue& value, NimBLEConnInfo& connInfo) override;
         void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, uint16_t subValue) override;
         void onStatus(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, int code) override;
-        // override this to avoid recursion when debug logs are enabled
-        void onStatus(NimBLECharacteristic* pCharacteristic, int code) override {
-            if (m_userCallbacks != nullptr) {
-                m_userCallbacks->onStatus(pCharacteristic, code);
-            }
-        }
 
         NimBLEStreamServer*            m_parent;
         NimBLECharacteristicCallbacks* m_userCallbacks;

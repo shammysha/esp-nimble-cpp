@@ -29,6 +29,8 @@
 # include "NimBLEDevice.h"
 # include "NimBLELog.h"
 
+# include <utility>
+
 static NimBLECharacteristicCallbacks defaultCallback;
 static const char*                   LOG_TAG = "NimBLECharacteristic";
 
@@ -421,34 +423,42 @@ void NimBLECharacteristic::updatePeerStatus(const NimBLEConnInfo& peerInfo) cons
 /**
  * @brief Handle a read event from a client.
  * @param [in] connInfo A reference to a NimBLEConnInfo instance containing the peer info.
+ * @return The status of the read operation.
  */
-void NimBLECharacteristic::readEvent(NimBLEConnInfo& connInfo) {
-    m_pCallbacks->onRead(this, connInfo);
+uint8_t NimBLECharacteristic::readEvent(NimBLEConnInfo& connInfo) {
+    return m_pCallbacks->onRead(this, connInfo);
 } // readEvent
 
 /**
  * @brief Handle a write event from a client.
- * @param [in] val A pointer to the data written by the client.
- * @param [in] len The length of the data written by the client.
+ * @param [in] val A reference to the value written by the client.
  * @param [in] connInfo A reference to a NimBLEConnInfo instance containing the peer info.
+ * @return The status of the write operation.
  */
-void NimBLECharacteristic::writeEvent(const uint8_t* val, uint16_t len, NimBLEConnInfo& connInfo) {
-    setValue(val, len);
-    m_pCallbacks->onWrite(this, connInfo);
+uint8_t NimBLECharacteristic::writeEvent(NimBLEAttValue& val, NimBLEConnInfo& connInfo) {
+    uint8_t rc = m_pCallbacks->onWrite(this, val, connInfo);
+    if (rc == NimBLEGattStatus::Success) {
+        m_value = std::move(val);
+    }
+
+    return rc;
 } // writeEvent
 
 /**
- * @brief Set the callback handlers for this characteristic.
- * @param [in] pCallbacks An instance of a NimBLECharacteristicCallbacks class\n
- * used to define any callbacks for the characteristic.
+ * @brief Set the callbacks for this characteristic.
+ * @param [in] callbacks Callback handler instance.
+ * @details The callback handler must outlive this characteristic or until resetCallbacks() is called.
  */
-void NimBLECharacteristic::setCallbacks(NimBLECharacteristicCallbacks* pCallbacks) {
-    if (pCallbacks != nullptr) {
-        m_pCallbacks = pCallbacks;
-    } else {
-        m_pCallbacks = &defaultCallback;
-    }
+void NimBLECharacteristic::setCallbacks(NimBLECharacteristicCallbacks& callbacks) {
+    m_pCallbacks = &callbacks;
 } // setCallbacks
+
+/**
+ * @brief Restore default callback handlers.
+ */
+void NimBLECharacteristic::resetCallbacks() {
+    m_pCallbacks = &defaultCallback;
+} // resetCallbacks
 
 /**
  * @brief Get the callback handlers for this characteristic.
@@ -480,30 +490,33 @@ std::string NimBLECharacteristic::toString() const {
  * @brief Callback function to support a read request.
  * @param [in] pCharacteristic The characteristic that is the source of the event.
  * @param [in] connInfo A reference to a NimBLEConnInfo instance containing the peer info.
+ * @return The status of the read operation, NimBLEGattStatus::Success if the read is accepted, or an error code otherwise.
  */
-void NimBLECharacteristicCallbacks::onRead(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) {
+uint8_t NimBLECharacteristicCallbacks::onRead(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) {
     NIMBLE_LOGD("NimBLECharacteristicCallbacks", "onRead: default");
+    return NimBLEGattStatus::Success;
 } // onRead
 
 /**
  * @brief Callback function to support a write request.
  * @param [in] pCharacteristic The characteristic that is the source of the event.
+ * @param [in] value The value being written to the characteristic.
  * @param [in] connInfo A reference to a NimBLEConnInfo instance containing the peer info.
+ * @return The status of the write operation, NimBLEGattStatus::Success if the write is accepted, or an error code
+ * otherwise.
+ * @details If the write is rejected, the characteristic's value will not be updated, otherwise it will be updated with
+ * the new value. The value parameter contains the new value being written to the characteristic, it can be modified by
+ * the callback if needed.
+ * WARNING: Modifying the value parameter directly affects the value being written to the
+ * characteristic, if the max length of the value is modified, such as by assigning another value with a different max
+ * length, i.e. value = NimBLEAttValue(); it will change the max length used for the characteristic's value.
  */
-void NimBLECharacteristicCallbacks::onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) {
+uint8_t NimBLECharacteristicCallbacks::onWrite(NimBLECharacteristic* pCharacteristic,
+                                               NimBLEAttValue&       value,
+                                               NimBLEConnInfo&       connInfo) {
     NIMBLE_LOGD("NimBLECharacteristicCallbacks", "onWrite: default");
+    return NimBLEGattStatus::Success;
 } // onWrite
-
-/**
- * @brief Callback function to support a Notify/Indicate Status report.
- * @param [in] pCharacteristic The characteristic that is the source of the event.
- * @param [in] code Status return code from the NimBLE stack.
- * @details The status code for success is 0 for notifications and BLE_HS_EDONE for indications,
- * any other value is an error.
- */
-void NimBLECharacteristicCallbacks::onStatus(NimBLECharacteristic* pCharacteristic, int code) {
-    NIMBLE_LOGD("NimBLECharacteristicCallbacks", "onStatus: default");
-} // onStatus
 
 /**
  * @brief Callback function to support a Notify/Indicate Status report.

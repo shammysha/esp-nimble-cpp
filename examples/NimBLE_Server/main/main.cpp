@@ -68,22 +68,24 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 
 /** Handler class for characteristic actions */
 class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
-    void onRead(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
+    uint8_t onRead(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
         printf("%s : onRead(), value: %s\n",
                pCharacteristic->getUUID().toString().c_str(),
                pCharacteristic->getValue().c_str());
+        return NimBLEGattStatus::Success;
     }
 
-    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
+    uint8_t onWrite(NimBLECharacteristic* pCharacteristic, NimBLEAttValue& value, NimBLEConnInfo& connInfo) override {
         printf("%s : onWrite(), value: %s\n",
                pCharacteristic->getUUID().toString().c_str(),
-               pCharacteristic->getValue().c_str());
+               value.c_str());
+        return NimBLEGattStatus::Success;
     }
 
     /**
      *  The value returned in code is the NimBLE host return code.
      */
-    void onStatus(NimBLECharacteristic* pCharacteristic, int code) override {
+    void onStatus(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo&, int code) override {
         printf("Notification/Indication return code: %d, %s\n", code, NimBLEUtils::returnCodeToString(code));
     }
 
@@ -110,13 +112,14 @@ class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
 
 /** Handler class for descriptor actions */
 class DescriptorCallbacks : public NimBLEDescriptorCallbacks {
-    void onWrite(NimBLEDescriptor* pDescriptor, NimBLEConnInfo& connInfo) override {
-        std::string dscVal = pDescriptor->getValue();
-        printf("Descriptor written value: %s\n", dscVal.c_str());
+    uint8_t onWrite(NimBLEDescriptor* pDescriptor, NimBLEAttValue& value, NimBLEConnInfo& connInfo) override {
+        printf("Descriptor written value: %s\n", value.c_str());
+        return NimBLEGattStatus::Success;
     }
 
-    void onRead(NimBLEDescriptor* pDescriptor, NimBLEConnInfo& connInfo) override {
+    uint8_t onRead(NimBLEDescriptor* pDescriptor, NimBLEConnInfo& connInfo) override {
         printf("%s Descriptor read\n", pDescriptor->getUUID().toString().c_str());
+        return NimBLEGattStatus::Success;
     }
 } dscCallbacks;
 
@@ -145,9 +148,9 @@ extern "C" void app_main(void) {
     // NimBLEDevice::setSecurityAuth(BLE_SM_PAIR_AUTHREQ_BOND | BLE_SM_PAIR_AUTHREQ_MITM | BLE_SM_PAIR_AUTHREQ_SC);
 
     pServer = NimBLEDevice::createServer();
-    pServer->setCallbacks(&serverCallbacks);
+    pServer->setCallbacks(serverCallbacks);
 
-    NimBLEService*        pDeadService = pServer->createService("DEAD");
+    NimBLEService*        pDeadService = pServer->createService(0xDEAD);
     NimBLECharacteristic* pBeefCharacteristic =
         pDeadService->createCharacteristic("BEEF",
                                            NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE |
@@ -157,7 +160,7 @@ extern "C" void app_main(void) {
         );
 
     pBeefCharacteristic->setValue("Burger");
-    pBeefCharacteristic->setCallbacks(&chrCallbacks);
+    pBeefCharacteristic->setCallbacks(chrCallbacks);
 
     /**
      *  2902 and 2904 descriptors are a special case, when createDescriptor is called with
@@ -167,14 +170,14 @@ extern "C" void app_main(void) {
      */
     NimBLE2904* pBeef2904 = pBeefCharacteristic->create2904();
     pBeef2904->setFormat(NimBLE2904::FORMAT_UTF8);
-    pBeef2904->setCallbacks(&dscCallbacks);
+    pBeef2904->setCallbacks(dscCallbacks);
 
-    NimBLEService*        pBaadService = pServer->createService("BAAD");
+    NimBLEService*        pBaadService = pServer->createService(0xBAAD);
     NimBLECharacteristic* pFoodCharacteristic =
         pBaadService->createCharacteristic("F00D", NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY);
 
     pFoodCharacteristic->setValue("Fries");
-    pFoodCharacteristic->setCallbacks(&chrCallbacks);
+    pFoodCharacteristic->setCallbacks(chrCallbacks);
 
     /** Custom descriptor: Arguments are UUID, Properties, max length of the value in bytes */
     NimBLEDescriptor* pC01Ddsc =
@@ -182,7 +185,7 @@ extern "C" void app_main(void) {
                                               NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC,
                                               20);
     pC01Ddsc->setValue("Send it back!");
-    pC01Ddsc->setCallbacks(&dscCallbacks);
+    pC01Ddsc->setCallbacks(dscCallbacks);
 
     /** Create an advertising instance and add the services to the advertised data */
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
@@ -201,7 +204,7 @@ extern "C" void app_main(void) {
     /** Loop here and send notifications to connected peers */
     for (;;) {
         if (pServer->getConnectedCount()) {
-            NimBLEService* pSvc = pServer->getServiceByUUID("BAAD");
+            NimBLEService* pSvc = pServer->getServiceByUUID(0xBAAD);
             if (pSvc) {
                 NimBLECharacteristic* pChr = pSvc->getCharacteristic("F00D");
                 if (pChr) {

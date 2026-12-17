@@ -56,7 +56,9 @@ class NimBLECharacteristic : public NimBLELocalValueAttribute {
     void        addDescriptor(NimBLEDescriptor* pDescriptor);
     void        removeDescriptor(NimBLEDescriptor* pDescriptor, bool deleteDsc = false);
     uint16_t    getProperties() const;
-    void        setCallbacks(NimBLECharacteristicCallbacks* pCallbacks);
+    void        setCallbacks(NimBLECharacteristicCallbacks& callbacks);
+    void        setCallbacks(NimBLECharacteristicCallbacks&&) = delete; // Block rvalues
+    void        resetCallbacks();
     bool        indicate(uint16_t connHandle = BLE_HS_CONN_HANDLE_NONE) const;
     bool        indicate(const uint8_t* value, size_t length, uint16_t connHandle = BLE_HS_CONN_HANDLE_NONE) const;
     bool        notify(uint16_t connHandle = BLE_HS_CONN_HANDLE_NONE) const;
@@ -270,13 +272,13 @@ class NimBLECharacteristic : public NimBLELocalValueAttribute {
     friend class NimBLEServer;
     friend class NimBLEService;
 
-    void setService(NimBLEService* pService);
-    void readEvent(NimBLEConnInfo& connInfo) override;
-    void writeEvent(const uint8_t* val, uint16_t len, NimBLEConnInfo& connInfo) override;
-    bool sendValue(const uint8_t* value,
-                   size_t         length,
-                   bool           is_notification = true,
-                   uint16_t       connHandle      = BLE_HS_CONN_HANDLE_NONE) const;
+    void    setService(NimBLEService* pService);
+    uint8_t readEvent(NimBLEConnInfo& connInfo) override;
+    uint8_t writeEvent(NimBLEAttValue& val, NimBLEConnInfo& connInfo) override;
+    bool    sendValue(const uint8_t* value,
+                      size_t         length,
+                      bool           is_notification = true,
+                      uint16_t       connHandle      = BLE_HS_CONN_HANDLE_NONE) const;
 
     struct SubPeerEntry {
         enum : uint8_t { AWAITING_SECURE = 1 << 0, SECURE = 1 << 1, SUB_NOTIFY = 1 << 2, SUB_INDICATE = 1 << 3 };
@@ -317,11 +319,10 @@ class NimBLECharacteristic : public NimBLELocalValueAttribute {
 class NimBLECharacteristicCallbacks {
   public:
     virtual ~NimBLECharacteristicCallbacks() {}
-    virtual void onRead(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo);
-    virtual void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo);
-    virtual void onStatus(NimBLECharacteristic* pCharacteristic, int code); // deprecated
-    virtual void onStatus(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, int code);
-    virtual void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, uint16_t subValue);
+    virtual uint8_t onRead(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo);
+    virtual uint8_t onWrite(NimBLECharacteristic* pCharacteristic, NimBLEAttValue& value, NimBLEConnInfo& connInfo);
+    virtual void    onStatus(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, int code);
+    virtual void    onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, uint16_t subValue);
 };
 
 #endif // CONFIG_BT_NIMBLE_ENABLED  && MYNEWT_VAL(BLE_ROLE_PERIPHERAL)

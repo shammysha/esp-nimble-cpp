@@ -572,7 +572,7 @@ bool NimBLEStreamServer::begin(NimBLECharacteristic* pChr, uint32_t txBufSize, u
     }
 
     m_charCallbacks.m_userCallbacks = pChr->getCallbacks();
-    pChr->setCallbacks(&m_charCallbacks);
+    pChr->setCallbacks(m_charCallbacks);
     m_pChr = pChr;
     return true;
 }
@@ -661,7 +661,7 @@ void NimBLEStreamServer::end() {
                 }
             }
         } else {
-            m_pChr->setCallbacks(m_charCallbacks.m_userCallbacks); // restore any user callbacks
+            m_pChr->setCallbacks(*m_charCallbacks.m_userCallbacks); // restore any user callbacks
         }
     }
 
@@ -812,17 +812,21 @@ bool NimBLEStreamServer::ready() const {
 /**
  * @brief Callback for when the characteristic is written to by a client.
  * @param pChr Pointer to the characteristic that was written to.
+ * @param value The value that was written to the characteristic.
  * @param connInfo Information about the connection that performed the write.
- * @details This will push the received data into the RX buffer and call any user-defined callbacks.
+ * @return The user callback status, or success if no user callback is set.
+ * @details Received data is pushed into the RX buffer only if the user callback succeeds.
  */
-void NimBLEStreamServer::ChrCallbacks::onWrite(NimBLECharacteristic* pChr, NimBLEConnInfo& connInfo) {
-    // Push received data into RX buffer
-    auto val = pChr->getValue();
-    m_parent->pushRx(val.data(), val.size());
-
+uint8_t NimBLEStreamServer::ChrCallbacks::onWrite(NimBLECharacteristic* pChr, NimBLEAttValue& value, NimBLEConnInfo& connInfo) {
     if (m_userCallbacks) {
-        m_userCallbacks->onWrite(pChr, connInfo);
+        uint8_t status = m_userCallbacks->onWrite(pChr, value, connInfo);
+        if (status != NimBLEGattStatus::Success) {
+            return status;
+        }
     }
+
+    m_parent->pushRx(value.data(), value.size());
+    return NimBLEGattStatus::Success;
 }
 
 /**

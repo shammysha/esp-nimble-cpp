@@ -42,6 +42,7 @@
 
 # include <string>
 # include <vector>
+# include <atomic>
 
 # if MYNEWT_VAL(BLE_ROLE_CENTRAL)
 #  include <array>
@@ -108,6 +109,7 @@ class NimBLEDeviceCallbacks;
 # define BLEL2CAPClientCallbacks      NimBLEL2CAPClientCallbacks
 # define BLEL2CAPChannel              NimBLEL2CAPChannel
 # define BLEL2CAPChannelCallbacks     NimBLEL2CAPChannelCallbacks
+# define BLEGattStatus                NimBLEGattStatus
 
 enum class NimBLETxPowerType { All = 0, Advertise = 1, Scan = 2, Connection = 3 };
 
@@ -133,7 +135,9 @@ class NimBLEDevice {
     static bool          setOwnAddrType(uint8_t type);
     static bool          setOwnAddr(const NimBLEAddress& addr);
     static bool          setOwnAddr(const uint8_t* addr);
-    static void          setDeviceCallbacks(NimBLEDeviceCallbacks* cb);
+    static void          setCallbacks(NimBLEDeviceCallbacks& callbacks);
+    static void          setCallbacks(NimBLEDeviceCallbacks&&) = delete;
+    static void          resetCallbacks();
     static void          setScanDuplicateCacheSize(uint16_t cacheSize);
     static void          setScanFilterMode(uint8_t type);
     static void          setScanDuplicateCacheResetTime(uint16_t time);
@@ -214,13 +218,13 @@ class NimBLEDevice {
 # endif
 
   private:
-    static bool                       m_synced;
-    static bool                       m_initialized;
+    static std::atomic<bool>          m_synced;
+    static std::atomic<bool>          m_initialized;
     static uint32_t                   m_passkey;
     static ble_gap_event_listener     m_listener;
     static uint8_t                    m_ownAddrType;
     static std::vector<NimBLEAddress> m_whiteList;
-    static NimBLEDeviceCallbacks*     m_pDeviceCallbacks;
+    static NimBLEDeviceCallbacks*     m_pCallbacks;
     static NimBLEDeviceCallbacks      defaultDeviceCallbacks;
 
 # if MYNEWT_VAL(BLE_ROLE_OBSERVER)

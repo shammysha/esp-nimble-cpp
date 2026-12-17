@@ -43,6 +43,7 @@ void nimble_cpp_assert(const char* file, unsigned line) __attribute((weak, noret
 # include <cstdint>
 # include <string>
 # include <vector>
+# include <atomic>
 
 class NimBLEAddress;
 struct ble_npl_sem;
@@ -52,11 +53,24 @@ struct ble_npl_sem;
  */
 class NimBLEUtils {
     struct TaskSemEntry {
-        ble_npl_sem* sem;
-        bool         inUse{false};
+        ble_npl_sem*      sem;
+        std::atomic<bool> inUse{false};
     };
 
   public:
+    /**
+     * @brief A simple spinlock guard for atomic_flag.
+     * @details Acquires the lock on construction and releases it on destruction.
+     */
+    class SpinGuard {
+      public:
+        explicit SpinGuard(std::atomic_flag& flag);
+        ~SpinGuard();
+
+      private:
+        std::atomic_flag& m_flag;
+    };
+
     /**
      * @brief A structure to hold data for a task that is waiting for a response.
      * @details This structure is used in conjunction with NimBLEUtils::taskWait() and NimBLEUtils::taskRelease().
@@ -81,11 +95,19 @@ class NimBLEUtils {
     static NimBLEAddress generateAddr(bool nrpa);
     static bool          taskWait(const TaskData& taskData, uint32_t timeout);
     static void          taskRelease(const TaskData& taskData, int rc = 0);
+    static constexpr uint8_t hexToByte(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0xFF;
+    }
 
   private:
     friend class NimBLEDevice;
-    static void                       deleteTaskSems();
+    static void                       deinit();
     static std::vector<TaskSemEntry*> m_taskSemEntries;
+    static std::atomic<int>           m_semUserCount;
+    static std::atomic_flag           m_taskSemLock;
 };
 
 #endif // CONFIG_BT_NIMBLE_ENABLED

@@ -22,6 +22,7 @@
 # include "NimBLELog.h"
 
 # include <string>
+# include <utility>
 
 static const char*               LOG_TAG = "NimBLEDescriptor";
 static NimBLEDescriptorCallbacks defaultCallbacks;
@@ -91,15 +92,18 @@ NimBLECharacteristic* NimBLEDescriptor::getCharacteristic() const {
 
 /**
  * @brief Set the callback handlers for this descriptor.
- * @param [in] pCallbacks An instance of a callback structure used to define any callbacks for the descriptor.
+ * @param [in] callbacks An instance of a callback structure used to define any callbacks for the descriptor.
  */
-void NimBLEDescriptor::setCallbacks(NimBLEDescriptorCallbacks* pCallbacks) {
-    if (pCallbacks != nullptr) {
-        m_pCallbacks = pCallbacks;
-    } else {
-        m_pCallbacks = &defaultCallbacks;
-    }
+void NimBLEDescriptor::setCallbacks(NimBLEDescriptorCallbacks& callbacks) {
+    m_pCallbacks = &callbacks;
 } // setCallbacks
+
+/**
+ * @brief Restore default callback handlers.
+ */
+void NimBLEDescriptor::resetCallbacks() {
+    m_pCallbacks = &defaultCallbacks;
+} // resetCallbacks
 
 /**
  * @brief Set the characteristic this descriptor belongs to.
@@ -120,31 +124,46 @@ std::string NimBLEDescriptor::toString() const {
     return res;
 } // toString
 
-void NimBLEDescriptor::readEvent(NimBLEConnInfo& connInfo) {
-    m_pCallbacks->onRead(this, connInfo);
+uint8_t NimBLEDescriptor::readEvent(NimBLEConnInfo& connInfo) {
+    return m_pCallbacks->onRead(this, connInfo);
 } // readEvent
 
-void NimBLEDescriptor::writeEvent(const uint8_t* val, uint16_t len, NimBLEConnInfo& connInfo) {
-    setValue(val, len);
-    m_pCallbacks->onWrite(this, connInfo);
+uint8_t NimBLEDescriptor::writeEvent(NimBLEAttValue& val, NimBLEConnInfo& connInfo) {
+    uint8_t rc = m_pCallbacks->onWrite(this, val, connInfo);
+    if (rc == NimBLEGattStatus::Success) {
+        m_value = std::move(val);
+    }
+    return rc;
 } // writeEvent
 
 /**
  * @brief Callback function to support a read request.
  * @param [in] pDescriptor The descriptor that is the source of the event.
  * @param [in] connInfo A reference to a NimBLEConnInfo instance containing the peer info.
+ * @return The status of the read operation, NimBLEGattStatus::Success if the read is accepted, or an error code otherwise.
  */
-void NimBLEDescriptorCallbacks::onRead(NimBLEDescriptor* pDescriptor, NimBLEConnInfo& connInfo) {
+uint8_t NimBLEDescriptorCallbacks::onRead(NimBLEDescriptor* pDescriptor, NimBLEConnInfo& connInfo) {
     NIMBLE_LOGD("NimBLEDescriptorCallbacks", "onRead: default");
+    return NimBLEGattStatus::Success;
 } // onRead
 
 /**
  * @brief Callback function to support a write request.
  * @param [in] pDescriptor The descriptor that is the source of the event.
+ * @param [in] value The value being written to the descriptor.
  * @param [in] connInfo A reference to a NimBLEConnInfo instance containing the peer info.
+ * @return The status of the write operation, NimBLEGattStatus::Success if the write is accepted, or an error code
+ * otherwise.
+ * @details If the write is rejected, the descriptor's value will not be updated, otherwise it will be updated with the
+ * new value. The value parameter contains the new value being written to the descriptor, it can be modified by the
+ * callback if needed.
+ * WARNING: Modifying the value parameter directly affects the value being written to the
+ * descriptor, if the max length of the value is modified, such as by assigning another value with a different max
+ * length, i.e. value = NimBLEAttValue(); it will change the max length used for the descriptor's value.
  */
-void NimBLEDescriptorCallbacks::onWrite(NimBLEDescriptor* pDescriptor, NimBLEConnInfo& connInfo) {
+uint8_t NimBLEDescriptorCallbacks::onWrite(NimBLEDescriptor* pDescriptor, NimBLEAttValue& value, NimBLEConnInfo& connInfo) {
     NIMBLE_LOGD("NimBLEDescriptorCallbacks", "onWrite: default");
+    return NimBLEGattStatus::Success;
 } // onWrite
 
 #endif // CONFIG_BT_NIMBLE_ENABLED && MYNEWT_VAL(BLE_ROLE_PERIPHERAL)
